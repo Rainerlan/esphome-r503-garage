@@ -220,9 +220,15 @@ automation:
       # Minimum confidence: 50 is a reasonable start, 60–70 is stricter
       - condition: template
         value_template: "{{ conf | int >= 50 }}"
+      # Open the door. Either via a cover entity ...
       - action: cover.open_cover
         target:
           entity_id: cover.garage_door        # <- your garage door entity
+      # ... or directly via the Shelly relay on the key switch input
+      # (replace the action above; auto-off/pulse configured in the Shelly):
+      # - action: switch.turn_on
+      #   target:
+      #     entity_id: switch.<shelly_garage>
       - action: persistent_notification.create
         data:
           title: "Garage geöffnet"

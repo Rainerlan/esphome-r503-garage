@@ -1,11 +1,37 @@
 # esphome-r503-garage
 
 Fingerprint garage door opener with a **GROW R503** capacitive fingerprint sensor, a
-**LOLIN S2 Mini** (ESP32-S2), **ESPHome** and **Home Assistant**.
+**LOLIN S2 Mini** (ESP32-S2), **ESPHome**, **Home Assistant** and a **Shelly 1 Mini**
+that triggers the garage door drive.
 
 The sensor sits outside next to the garage door, the ESP32 inside. A recognised finger
 fires an event in Home Assistant, which opens the garage door. Fingers are enrolled,
 named and deleted from a Home Assistant dashboard – no need to touch the ESP again.
+
+## Overall setup
+
+```
+ outside                          |  garage drive                 |  network
+ ---------------------------------+-------------------------------+--------------------
+ R503 sensor + LOLIN S2 Mini      |  Shelly 1 Mini                |  Home Assistant
+ (flush-mounted box, IP44 cover)  |  relay contact parallel to    |
+        |                         |  the key switch input         |
+        |  "finger matched"       |        ^                      |
+        +-------- WiFi (ESPHome API) --------> HA automation ------+
+                                  |        |  short pulse         |
+                                  |        +-- WiFi --------------+
+```
+
+1. A finger is placed on the R503; the sensor matches it internally.
+2. The ESP32-S2 sends the event `esphome.fingerprint_matched` (finger ID, confidence) to
+   Home Assistant.
+3. If the confidence is high enough, Home Assistant switches a **Shelly 1 Mini** over WiFi.
+4. The Shelly's relay contact is wired in parallel to the **key switch contact**
+   (Schlüsselschalter input) of the garage door drive and closes it briefly – exactly like
+   turning the key. The drive opens the door.
+
+The device that actually triggers the drive therefore sits inside the garage; the box
+outside only contains the sensor, the ESP and its power supply.
 
 ## Features
 
@@ -43,6 +69,7 @@ from `secrets.yaml`, which is excluded via `.gitignore`.
 | Power supply | Mean Well IRM-03-5 or IRM-05-5 (230 V AC → 5 V DC) – see below |
 | Connectors | e.g. Wago 221 lever connectors for the mains side and the PCB-pin outputs |
 | Electrolytic capacitor (optional) | 100–220 µF / ≥ 10 V across the 5 V input of the S2 Mini |
+| Shelly 1 Mini | WiFi relay in the garage, relay contact wired to the key switch input of the garage door drive |
 | Flush-mounted box | standard German flush-mounted box (Unterputzdose) |
 | Cover frame | Gira 021167, frame 1-gang, Gira TX_44 |
 | Blank cover | Gira 026867, blank cover TX_44, IP44, anthracite – with a hole drilled to the sensor's diameter |
@@ -90,6 +117,27 @@ time – disconnect mains before flashing via USB.
 
 > ⚠️ This involves 230 V mains wiring. Only build it if you are qualified to do so,
 > use a fuse and keep sufficient clearance between mains and low-voltage parts.
+
+### Shelly 1 Mini → garage door drive
+
+| Shelly 1 Mini | Connection |
+|---|---|
+| Relay contact | in parallel to the key switch contacts (Schlüsselschalter / external push-button input) of the garage door drive |
+| Power supply | according to the Shelly manual (mains or the drive's supply, depending on the variant) |
+
+Configure the relay as a **short pulse** (e.g. auto-off after 0.5–1 s in the Shelly
+settings), so the contact behaves like a briefly turned key. Check in the drive's manual
+which input to use and that it expects a potential-free contact.
+
+In Home Assistant the Shelly appears as a switch (`switch.<shelly_garage>`). The package
+opens the door via `cover.garage_door`; if you have no cover entity, replace that action
+in `fp_open_garage` with a pulse on the Shelly:
+
+```yaml
+      - action: switch.turn_on
+        target:
+          entity_id: switch.<shelly_garage>   # auto-off configured in the Shelly
+```
 
 ### ⚠️ Use a good-quality power supply – not the HLK-PM01
 
@@ -162,7 +210,8 @@ If you rename the device, adapt the package and the card.
 ## Security notes
 
 - The R503 reports "match" unencrypted over UART, but the door is only opened by Home
-  Assistant after an authenticated (encrypted API) event from the ESP. Keep the box
+  Assistant (via the Shelly inside the garage) after an authenticated (encrypted API)
+  event from the ESP. Nothing in the outside box can trigger the drive directly. Keep the box
   closed and screwed – with the flush-mounted IP44 cover only the sensor surface is
   accessible. Where possible, place the ESP and power supply on the protected side.
 - Set a **sensor password** (see comments in the ESPHome YAML). Without it, someone could
