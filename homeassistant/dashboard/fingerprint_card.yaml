@@ -1,0 +1,77 @@
+# Dashboard card for the fingerprint package.
+# Requires (HACS): vertical-stack-in-card, card-mod
+# Dashboard -> Edit -> Add card -> Manual -> paste this YAML.
+type: custom:vertical-stack-in-card
+cards:
+  - type: markdown
+    content: |
+      ## Fingerprint-Verwaltung
+      **{{ states('sensor.fingerprint_zuordnung') }}**
+      {{ state_attr('sensor.fingerprint_zuordnung', 'zuordnung') }}
+
+      Status: **{{ states('sensor.fingerprint_abgleich') }}** — {{ state_attr('sensor.fingerprint_abgleich', 'details') }}
+  - type: entities
+    title: Slot-Namen (direkt editierbar)
+    entities:
+      - entity: input_text.fp_slot_1
+      - entity: input_text.fp_slot_2
+      - entity: input_text.fp_slot_3
+      - entity: input_text.fp_slot_4
+      - entity: input_text.fp_slot_5
+      - entity: input_text.fp_slot_6
+      - entity: input_text.fp_slot_7
+      - entity: input_text.fp_slot_8
+      - entity: input_text.fp_slot_9
+      - entity: input_text.fp_slot_10
+  - type: entities
+    title: Anlernen / Löschen
+    entities:
+      - entity: input_number.fingerprint_slot_id
+      - entity: input_text.fingerprint_new_name
+      - entity: input_number.fingerprint_num_scans
+      - entity: sensor.fingerprintsensorgarage_gespeicherte_finger
+        name: Gespeicherte Finger (Sensor)
+      - entity: sensor.fingerprintsensorgarage_letzte_confidence
+        name: Letzte Confidence
+  - type: horizontal-stack
+    cards:
+      - type: button
+        name: Anlernen
+        icon: mdi:fingerprint
+        show_state: false
+        tap_action:
+          action: perform-action
+          perform_action: script.fp_enroll_start
+        card_mod:
+          style: |
+            ha-card {
+              height: 60px;
+              border-radius: 12px;
+              --mdc-icon-size: 24px;
+            }
+            ha-card .name {
+              font-size: 13px;
+            }
+      - type: button
+        name: Löschen
+        icon: mdi:delete
+        show_state: false
+        tap_action:
+          action: perform-action
+          perform_action: script.fp_delete_finger
+          confirmation:
+            text: >-
+              Slot {{ states('input_number.fingerprint_slot_id') | int }}
+              ({{ (states('input_text.fingerprint_registry') | from_json).get(states('input_number.fingerprint_slot_id') | int | string, 'unbenannt') }})
+              wirklich löschen?
+        card_mod:
+          style: |
+            ha-card {
+              height: 60px;
+              border-radius: 12px;
+              --mdc-icon-size: 24px;
+              color: var(--error-color);
+            }
+            ha-card .name {
+              font-size: 13px;
+            }

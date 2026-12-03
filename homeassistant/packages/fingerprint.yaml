@@ -1,0 +1,272 @@
+# =============================================================================
+# Home Assistant package: fingerprint management for "fingerprintsensorgarage"
+# =============================================================================
+# Installation:
+#   1. Save as config/integrations/fingerprint.yaml (or any packages folder)
+#   2. Add to configuration.yaml:
+#        homeassistant:
+#          packages:
+#            fingerprint: !include integrations/fingerprint.yaml
+#   3. Replace cover.garage_door below with the entity of YOUR garage door.
+#   4. Restart Home Assistant.
+#   5. Add the dashboard card from ../dashboard/fingerprint_card.yaml.
+#
+# ESPHome device: fingerprintsensorgarage
+#   Enroll:     esphome.fingerprintsensorgarage_enroll        (finger_id, num_scans)
+#   Delete:     esphome.fingerprintsensorgarage_delete_finger (finger_id)
+#   Delete all: esphome.fingerprintsensorgarage_delete_all    (not on the dashboard)
+# =============================================================================
+
+# --- Helpers ----------------------------------------------------------------
+input_text:
+  # Name registry as JSON: {"1": "<NAME_1>", "2": "<NAME_2>", ...}
+  # Built automatically from the slot fields below.
+  fingerprint_registry:
+    name: Fingerprint-Zuordnung (JSON)
+    max: 255
+    initial: "{}"
+    icon: mdi:database
+
+  # Name for the next finger to enroll
+  fingerprint_new_name:
+    name: Name des neuen Fingers
+    max: 32
+    icon: mdi:account-plus
+
+  # 10 slot name fields, editable directly on the dashboard
+  fp_slot_1:
+    name: "Slot 1"
+    max: 32
+  fp_slot_2:
+    name: "Slot 2"
+    max: 32
+  fp_slot_3:
+    name: "Slot 3"
+    max: 32
+  fp_slot_4:
+    name: "Slot 4"
+    max: 32
+  fp_slot_5:
+    name: "Slot 5"
+    max: 32
+  fp_slot_6:
+    name: "Slot 6"
+    max: 32
+  fp_slot_7:
+    name: "Slot 7"
+    max: 32
+  fp_slot_8:
+    name: "Slot 8"
+    max: 32
+  fp_slot_9:
+    name: "Slot 9"
+    max: 32
+  fp_slot_10:
+    name: "Slot 10"
+    max: 32
+
+input_number:
+  # Slot for enroll / delete
+  fingerprint_slot_id:
+    name: Finger-ID (Slot)
+    min: 1
+    max: 50
+    step: 1
+    mode: box
+    icon: mdi:numeric
+
+  # How often the finger is placed during enrollment
+  fingerprint_num_scans:
+    name: Anzahl Scans
+    min: 1
+    max: 5
+    step: 1
+    initial: 2
+    mode: box
+    icon: mdi:counter
+
+# --- Scripts (called by the dashboard buttons) -------------------------------
+script:
+  fp_enroll_start:
+    alias: "Fingerprint anlernen (Button)"
+    sequence:
+      - action: esphome.fingerprintsensorgarage_enroll
+        data:
+          finger_id: "{{ states('input_number.fingerprint_slot_id') | int }}"
+          num_scans: "{{ states('input_number.fingerprint_num_scans') | int }}"
+
+  fp_delete_finger:
+    alias: "Fingerprint löschen (Button)"
+    sequence:
+      - variables:
+          slot: "{{ states('input_number.fingerprint_slot_id') | int }}"
+          reg: "{{ states('input_text.fingerprint_registry') | from_json }}"
+          name: "{{ reg.get(slot | string, 'unbenannt') }}"
+      # delete on the sensor
+      - action: esphome.fingerprintsensorgarage_delete_finger
+        data:
+          finger_id: "{{ slot }}"
+      # remove from the registry
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.fingerprint_registry
+        data:
+          value: >
+            {{ dict(reg.items() | rejectattr('0','eq', slot | string) | list) | to_json }}
+      # clear the matching slot name field
+      - if:
+          - condition: template
+            value_template: "{{ slot >= 1 and slot <= 10 }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: "input_text.fp_slot_{{ slot }}"
+            data:
+              value: ""
+      - action: persistent_notification.create
+        data:
+          title: "Finger gelöscht"
+          message: "Slot {{ slot }} ({{ name }}) wurde gelöscht."
+
+# --- Automations -------------------------------------------------------------
+automation:
+  # 1) After a successful enrollment: store the name
+  #    (ESPHome sends no "enrollment done" event to HA, so the automation
+  #    triggers on the rising finger count)
+  - id: fp_enroll_done_store
+    alias: "Fingerprint - Name nach Anlernen speichern"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.fingerprintsensorgarage_gespeicherte_finger
+    conditions:
+      - condition: template
+        value_template: >
+          {{ trigger.to_state.state | int(0) > trigger.from_state.state | int(0)
+             and states('input_text.fingerprint_new_name') | trim != '' }}
+    actions:
+      - variables:
+          slot: "{{ states('input_number.fingerprint_slot_id') | int }}"
+          name: "{{ states('input_text.fingerprint_new_name') | trim }}"
+          reg: "{{ states('input_text.fingerprint_registry') | from_json }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.fingerprint_registry
+        data:
+          value: "{{ dict(reg, **{slot | string: name}) | to_json }}"
+      # also fill the slot name field, so the registry stays consistent
+      - if:
+          - condition: template
+            value_template: "{{ slot >= 1 and slot <= 10 }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: "input_text.fp_slot_{{ slot }}"
+            data:
+              value: "{{ name }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.fingerprint_new_name
+        data:
+          value: ""
+
+  # 2) Rebuild the registry whenever a slot name field changes
+  - id: fp_build_registry
+    alias: "Fingerprint - Registry aus Slot-Feldern bauen"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_text.fp_slot_1
+          - input_text.fp_slot_2
+          - input_text.fp_slot_3
+          - input_text.fp_slot_4
+          - input_text.fp_slot_5
+          - input_text.fp_slot_6
+          - input_text.fp_slot_7
+          - input_text.fp_slot_8
+          - input_text.fp_slot_9
+          - input_text.fp_slot_10
+    actions:
+      - variables:
+          reg: >
+            {% set ns = namespace(d={}) %}
+            {% for i in range(1, 11) %}
+              {% set val = states('input_text.fp_slot_' ~ i) | trim %}
+              {% if val not in ['', 'unknown', 'unavailable'] %}
+                {% set ns.d = dict(ns.d, **{i | string: val}) %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.d | to_json }}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.fingerprint_registry
+        data:
+          value: "{{ reg }}"
+
+  # 3) Open the garage door on a match
+  - id: fp_open_garage
+    alias: "Fingerprint - Garagentor öffnen bei Treffer"
+    mode: single
+    triggers:
+      - trigger: event
+        event_type: esphome.fingerprint_matched
+    actions:
+      - variables:
+          fid: "{{ trigger.event.data.finger_id }}"
+          conf: "{{ trigger.event.data.confidence }}"
+          reg: "{{ states('input_text.fingerprint_registry') | from_json }}"
+          person: "{{ reg.get(fid | string, 'Unbekannt') }}"
+      # Minimum confidence: 50 is a reasonable start, 60–70 is stricter
+      - condition: template
+        value_template: "{{ conf | int >= 50 }}"
+      - action: cover.open_cover
+        target:
+          entity_id: cover.garage_door        # <- your garage door entity
+      - action: persistent_notification.create
+        data:
+          title: "Garage geöffnet"
+          message: "{{ person }} erkannt (Slot {{ fid }}, Confidence {{ conf }})."
+
+# --- Template sensors --------------------------------------------------------
+template:
+  - sensor:
+      # Registry as readable list
+      - name: "Fingerprint Zuordnung"
+        unique_id: fingerprint_zuordnung_lesbar
+        icon: mdi:fingerprint
+        state: >
+          {% set reg = states('input_text.fingerprint_registry') | from_json %}
+          {{ reg | length }} Finger gespeichert
+        attributes:
+          zuordnung: >
+            {% set reg = states('input_text.fingerprint_registry') | from_json %}
+            {% if reg | length == 0 %}
+              (noch keine)
+            {% else %}
+              {% for k, v in reg.items() %}ID {{ k }}: {{ v }}{% if not loop.last %} | {% endif %}{% endfor %}
+            {% endif %}
+
+      # Consistency check: sensor count vs. registry
+      - name: "Fingerprint Abgleich"
+        unique_id: fingerprint_abgleich
+        icon: mdi:fingerprint-off
+        state: >
+          {% set sensor_count = states('sensor.fingerprintsensorgarage_gespeicherte_finger') | int(0) %}
+          {% set reg_count = states('input_text.fingerprint_registry') | from_json | length %}
+          {{ 'OK' if sensor_count == reg_count else 'Abweichung' }}
+        attributes:
+          details: >
+            {% set sensor_count = states('sensor.fingerprintsensorgarage_gespeicherte_finger') | int(0) %}
+            {% set reg_count = states('input_text.fingerprint_registry') | from_json | length %}
+            {% if sensor_count == reg_count %}
+              Sensor und Registry stimmen überein ({{ sensor_count }} Finger).
+            {% elif sensor_count > reg_count %}
+              Sensor hat {{ sensor_count }} Finger, Registry kennt nur {{ reg_count }}.
+              {{ sensor_count - reg_count }} Slot(s) sind belegt, aber unbenannt.
+            {% else %}
+              Registry kennt {{ reg_count }} Namen, Sensor hat aber nur {{ sensor_count }} Finger.
+              {{ reg_count - sensor_count }} Eintrag/Einträge zeigen auf gelöschte Slots.
+            {% endif %}
+          sensor_anzahl: "{{ states('sensor.fingerprintsensorgarage_gespeicherte_finger') | int(0) }}"
+          registry_anzahl: "{{ states('input_text.fingerprint_registry') | from_json | length }}"

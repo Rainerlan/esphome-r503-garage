@@ -1,2 +1,175 @@
 # esphome-r503-garage
-ESPHome + Home Assistant fingerprint garage door opener with GROW R503 and LOLIN S2 Mini (ESP32-S2)
+
+Fingerprint garage door opener with a **GROW R503** capacitive fingerprint sensor, a
+**LOLIN S2 Mini** (ESP32-S2), **ESPHome** and **Home Assistant**.
+
+The sensor sits outside next to the garage door, the ESP32 inside. A recognised finger
+fires an event in Home Assistant, which opens the garage door. Fingers are enrolled,
+named and deleted from a Home Assistant dashboard – no need to touch the ESP again.
+
+## Features
+
+- Fingerprint matching on the R503 itself; ESPHome sends `esphome.fingerprint_matched`
+  (finger ID + confidence) and `esphome.fingerprint_unmatched` events to Home Assistant.
+- RGB ring LED feedback: blue = scanning, green = match, red flashing = no match,
+  blue breathing = enrolling.
+- Home Assistant package:
+  - enroll / delete fingers from the dashboard (slot, name, number of scans)
+  - name registry for 10 slots, editable directly on the dashboard
+  - consistency check between sensor and registry (unnamed slots, orphaned names)
+  - garage door opens only above a configurable minimum confidence
+  - notification with the recognised person's name
+- Dashboard card with confirmation dialog before deleting.
+- "Delete all" exists as a service only – deliberately not on the dashboard.
+
+## Repository content
+
+| File | Purpose |
+|---|---|
+| [`esphome/fingerprintsensorgarage.yaml`](esphome/fingerprintsensorgarage.yaml) | ESPHome device configuration |
+| [`esphome/secrets.yaml.example`](esphome/secrets.yaml.example) | Template for your `secrets.yaml` (placeholders only) |
+| [`homeassistant/packages/fingerprint.yaml`](homeassistant/packages/fingerprint.yaml) | Home Assistant package (helpers, scripts, automations, template sensors) |
+| [`homeassistant/dashboard/fingerprint_card.yaml`](homeassistant/dashboard/fingerprint_card.yaml) | Dashboard card |
+
+All credentials are placeholders (`<WIFI_SSID>`, `<WIFI_PASSWORD>`, …) and are read
+from `secrets.yaml`, which is excluded via `.gitignore`.
+
+## Hardware
+
+| Part | Notes |
+|---|---|
+| GROW R503 | capacitive fingerprint sensor with RGB ring LED, UART, 3.3 V; fits a ~25 mm bore |
+| LOLIN S2 Mini | ESP32-S2, native USB-C |
+| Power supply | Mean Well IRM-03-5 or IRM-05-5 (230 V AC → 5 V DC) – see below |
+| Connectors | e.g. Wago 221 lever connectors for the mains side and the PCB-pin outputs |
+| Electrolytic capacitor (optional) | 100–220 µF / ≥ 10 V across the 5 V input of the S2 Mini |
+| Flush-mounted box | standard German flush-mounted box (Unterputzdose) |
+| Cover frame | Gira 021167, frame 1-gang, Gira TX_44 |
+| Blank cover | Gira 026867, blank cover TX_44, IP44, anthracite – with a hole drilled to the sensor's diameter |
+
+## Mounting
+
+Everything (R503, LOLIN S2 Mini, power supply) is built into a standard flush-mounted
+box. It is closed with a Gira TX_44 frame (021167) and an IP44 blank cover (026867).
+A hole with the diameter of the R503 is drilled into the blank cover; the sensor is
+inserted from behind so that only the sensor surface with the LED ring is visible.
+
+## Wiring
+
+### R503 → LOLIN S2 Mini
+
+The wire colours of the R503 vary between batches. **The pin order on the connector is
+what counts**, not the colour. Colours below are those of the author's sensor.
+
+| R503 pin | Function | Wire colour (example) | LOLIN S2 Mini |
+|---|---|---|---|
+| 1 | V+ 3.3 V | red | 3V3 |
+| 2 | GND | black | GND |
+| 3 | TXD (sensor → ESP) | yellow | GPIO16 (RX) |
+| 4 | RXD (sensor ← ESP) | brown | GPIO18 (TX) |
+| 5 | Wakeup / touch out (active LOW) | blue | GPIO33 |
+| 6 | 3V3_TOUCH (touch ring supply) | white | 3V3 (together with red) |
+
+TX/RX are crossed. Everything runs at 3.3 V – no level shifter needed. Both supply
+wires (red and white) can share the single 3V3 pin of the S2 Mini.
+
+Keep the UART cable between sensor and ESP short; at 57600 baud long runs can cause
+transmission errors.
+
+### Power supply → LOLIN S2 Mini (via the 5 V pin)
+
+| Power supply | Connection |
+|---|---|
+| AC L / N | mains (230 V), with fuse |
+| +Vo (5 V) | S2 Mini **5V** (VBUS) pin |
+| −Vo | S2 Mini **GND** |
+
+Optionally solder an electrolytic capacitor (100–220 µF) between 5V and GND directly at
+the board to buffer transients. Never connect USB and the mains supply at the same
+time – disconnect mains before flashing via USB.
+
+> ⚠️ This involves 230 V mains wiring. Only build it if you are qualified to do so,
+> use a fuse and keep sufficient clearance between mains and low-voltage parts.
+
+### ⚠️ Use a good-quality power supply – not the HLK-PM01
+
+The first build used a cheap **HLK-PM01** module. The sensor then worked reliably for one
+person but not at all for another, and it worked from a power bank but not from mains.
+The blue LED did not even light up – the capacitive touch detection (wakeup on GPIO33)
+did not trigger.
+
+Cause: the HLK-PM01 has poor galvanic isolation and a high capacitive leakage current
+between primary and secondary side. The secondary ground "floats" relative to earth,
+which undermines the body-capacitance reference the R503's capacitive touch ring relies
+on. Whether a finger is detected then depends on the person.
+
+Fix: a properly certified supply such as the **Mean Well IRM-03-5 / IRM-05-5** (small
+enough for a flush-mounted box). With it, detection works reliably for everyone.
+
+## Installation
+
+### 1. Flash the ESP32-S2
+
+1. Copy the entries from `esphome/secrets.yaml.example` into your ESPHome `secrets.yaml`
+   and fill in your own values.
+2. Create the device in the ESPHome dashboard and paste
+   `esphome/fingerprintsensorgarage.yaml`.
+3. First flash via USB. Notes for the S2 Mini (native USB):
+   - Bootloader mode: hold button **0** while plugging in USB (or hold 0, tap RST,
+     release 0).
+   - Windows: if the board is not recognised, assign the driver manually in Device
+     Manager → *Microsoft → USB Serial Device* (uncheck "show compatible hardware").
+   - If the browser flasher fails, download the factory image and flash with esptool:
+     ```
+     py -m esptool --chip esp32s2 --port <COM_PORT> read-mac
+     py -m esptool --chip esp32s2 --port <COM_PORT> --baud 460800 write-flash 0x0 fingerprintsensorgarage.factory.bin
+     ```
+4. Later updates go over the air (OTA).
+
+The log should show sensor status 4 (ready).
+
+### 2. Home Assistant
+
+1. Add the device to Home Assistant (ESPHome integration) and allow it to perform
+   Home Assistant actions (device options → *Allow the device to perform Home Assistant
+   actions*), so that it may fire events.
+2. Copy `homeassistant/packages/fingerprint.yaml` into your packages folder and include
+   it in `configuration.yaml`:
+   ```yaml
+   homeassistant:
+     packages:
+       fingerprint: !include integrations/fingerprint.yaml
+   ```
+3. Replace `cover.garage_door` with the entity of your garage door.
+4. Restart Home Assistant.
+5. Add the dashboard card from `homeassistant/dashboard/fingerprint_card.yaml`
+   (requires `vertical-stack-in-card` and `card-mod` from HACS).
+
+The package uses the entity IDs generated from the ESPHome device name
+`fingerprintsensorgarage` (e.g. `sensor.fingerprintsensorgarage_gespeicherte_finger`).
+If you rename the device, adapt the package and the card.
+
+## Usage
+
+- **Enroll:** set slot, enter a name, press *Anlernen*, place the finger when the LED
+  breathes blue (as often as set in *Anzahl Scans*). The name is stored automatically.
+- **Rename:** edit the slot name fields directly.
+- **Delete:** set slot, press *Löschen*, confirm.
+- Enrolled templates are stored in the R503's own flash. They survive power loss,
+  reflashing the ESP and firmware updates; only the delete services remove them.
+  The R503 holds up to 200 templates (`Sensor Kapazität` shows the actual value).
+
+## Security notes
+
+- The R503 reports "match" unencrypted over UART, but the door is only opened by Home
+  Assistant after an authenticated (encrypted API) event from the ESP. Keep the box
+  closed and screwed – with the flush-mounted IP44 cover only the sensor surface is
+  accessible. Where possible, place the ESP and power supply on the protected side.
+- Set a **sensor password** (see comments in the ESPHome YAML). Without it, someone could
+  replace the sensor with their own and enroll their own finger.
+- The minimum confidence in `fp_open_garage` is 50; 60–70 is stricter for a door opener.
+- Keep a fallback way to open the door (key, Home Assistant) in case sensor or WiFi fail.
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE).

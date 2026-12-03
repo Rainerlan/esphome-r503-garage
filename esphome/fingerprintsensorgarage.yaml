@@ -1,0 +1,214 @@
+# =============================================================================
+# ESPHome: GROW R503 fingerprint sensor on a LOLIN S2 Mini (ESP32-S2)
+# Garage door opener – see README.md for hardware, wiring and HA integration.
+#
+# All credentials come from secrets.yaml (see secrets.yaml.example).
+# =============================================================================
+
+esphome:
+  name: fingerprintsensorgarage
+  friendly_name: FingerprintSensorGarage
+
+esp32:
+  variant: esp32s2
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+
+# --- API: encryption + services for Home Assistant ---------------------------
+api:
+  encryption:
+    key: !secret api_encryption_key
+  services:
+    # Enroll a finger into slot finger_id, finger is placed num_scans times
+    - service: enroll
+      variables:
+        finger_id: int
+        num_scans: int
+      then:
+        - fingerprint_grow.enroll:
+            finger_id: !lambda "return finger_id;"
+            num_scans: !lambda "return num_scans;"
+    # Delete a single slot
+    - service: delete_finger
+      variables:
+        finger_id: int
+      then:
+        - fingerprint_grow.delete:
+            finger_id: !lambda "return finger_id;"
+    # Delete ALL slots (deliberately not exposed on the dashboard)
+    - service: delete_all
+      then:
+        - fingerprint_grow.delete_all:
+
+# OTA password: protects against unauthorised firmware uploads from the LAN.
+# Recent ESPHome versions warn that it costs some flash/RAM – keep it anyway
+# for an access-control device, or remove the line if flash gets tight.
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "FingerprintSensor Fallback"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+# === R503 fingerprint sensor =================================================
+# Wiring on the LOLIN S2 Mini (wire colours of the author's sensor – they vary
+# between batches, the pin order on the connector is what counts):
+#   Pin 1  V+ 3.3 V      red     -> 3V3
+#   Pin 2  GND           black   -> GND
+#   Pin 3  TXD (sensor)  yellow  -> GPIO16 (ESP RX)
+#   Pin 4  RXD (sensor)  brown   -> GPIO18 (ESP TX)
+#   Pin 5  Wakeup/Touch  blue    -> GPIO33
+#   Pin 6  3V3_TOUCH     white   -> 3V3 (together with red)
+# TX/RX crossed, everything 3.3 V, no level shifter needed.
+uart:
+  rx_pin: GPIO16
+  tx_pin: GPIO18
+  baud_rate: 57600            # R503 factory default
+
+fingerprint_grow:
+  sensing_pin:
+    number: GPIO33            # blue wire (wakeup / touch out, active LOW)
+    allow_other_uses: true    # also read by the "Touch Pin Debug" binary sensor
+
+  # Optional but recommended if the sensor is accessible from outside:
+  # protect the sensor with a password (prevents swapping in a foreign sensor).
+  #   Step 1 (flash once):    new_password: !secret fingerprint_password
+  #   Step 2 (permanently):   password: !secret fingerprint_password
+  # Keep the value safe – without it the sensor can only be reset to factory
+  # defaults, which deletes all enrolled fingers.
+  # password: !secret fingerprint_password
+
+  # Scan started -> blue, switches itself off after 1.5 s unless a match /
+  # no-match callback overrides it with green / red first
+  on_finger_scan_start:
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_ON
+        speed: 0
+        color: BLUE
+        count: 0
+    - delay: 1.5s
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_OFF
+        speed: 0
+        color: BLUE
+        count: 0
+
+  # Match -> green, event to Home Assistant
+  on_finger_scan_matched:
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_ON
+        speed: 0
+        color: GREEN
+        count: 0
+    - homeassistant.event:
+        event: esphome.fingerprint_matched
+        data:
+          finger_id: !lambda "return finger_id;"
+          confidence: !lambda "return confidence;"
+    - delay: 2s
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_OFF
+        speed: 0
+        color: BLUE
+        count: 0
+
+  # No match -> red flashing, event to Home Assistant
+  on_finger_scan_unmatched:
+    - fingerprint_grow.aura_led_control:
+        state: FLASHING
+        speed: 25
+        color: RED
+        count: 3
+    - homeassistant.event:
+        event: esphome.fingerprint_unmatched
+    - delay: 2s
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_OFF
+        speed: 0
+        color: BLUE
+        count: 0
+
+  # Enrollment, single scan -> blue breathing
+  on_enrollment_scan:
+    - fingerprint_grow.aura_led_control:
+        state: BREATHING
+        speed: 100
+        color: BLUE
+        count: 0
+
+  # Enrollment done -> green
+  on_enrollment_done:
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_ON
+        speed: 0
+        color: GREEN
+        count: 0
+    - delay: 3s
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_OFF
+        speed: 0
+        color: BLUE
+        count: 0
+
+  # Enrollment failed -> red breathing
+  on_enrollment_failed:
+    - fingerprint_grow.aura_led_control:
+        state: BREATHING
+        speed: 50
+        color: RED
+        count: 0
+    - delay: 3s
+    - fingerprint_grow.aura_led_control:
+        state: ALWAYS_OFF
+        speed: 0
+        color: BLUE
+        count: 0
+
+# --- Cancel button -----------------------------------------------------------
+button:
+  - platform: template
+    name: "Aufnahme abbrechen"
+    on_press:
+      - fingerprint_grow.cancel_enroll:
+
+# --- Diagnostic sensors ------------------------------------------------------
+# The entity IDs (e.g. sensor.fingerprintsensorgarage_gespeicherte_finger) are
+# used by the Home Assistant package – keep the names or adapt the package.
+sensor:
+  - platform: fingerprint_grow
+    fingerprint_count:
+      name: "Gespeicherte Finger"
+    last_finger_id:
+      name: "Letzter Finger ID"
+    last_confidence:
+      name: "Letzte Confidence"
+    status:
+      name: "Sensor Status"
+    capacity:
+      name: "Sensor Kapazität"
+    security_level:
+      name: "Sensor Security Level"
+
+# --- Touch pin raw debug ------------------------------------------------------
+# Shows live in Home Assistant whether GPIO33 toggles when a finger touches the
+# ring – independent of image matching. Very helpful when the touch detection
+# does not react (see README: power supply). Can be removed once all works.
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: GPIO33
+      inverted: true            # active LOW -> "on" = finger detected
+      allow_other_uses: true
+    name: "Touch Pin Debug"
+    filters:
+      - delayed_on: 5ms
+      - delayed_off: 5ms
