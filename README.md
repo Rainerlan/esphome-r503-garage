@@ -4,9 +4,26 @@ Fingerprint garage door opener with a **GROW R503** capacitive fingerprint senso
 **LOLIN S2 Mini** (ESP32-S2), **ESPHome**, **Home Assistant** and a **Shelly 1 Mini**
 that triggers the garage door drive.
 
-The sensor sits outside next to the garage door, the ESP32 inside. A recognised finger
-fires an event in Home Assistant, which opens the garage door. Fingers are enrolled,
+A recognised finger fires an event in Home Assistant, which then triggers the garage
+door drive via a **Shelly 1 Mini** installed directly at the drive. Fingers are enrolled,
 named and deleted from a Home Assistant dashboard – no need to touch the ESP again.
+
+## Overall setup
+
+```
+ outside (flush-mounted box)            Home Assistant              inside (garage)
+┌──────────────────────────┐   WiFi   ┌────────────────┐   WiFi   ┌────────────────────┐
+│ R503 ── LOLIN S2 Mini     │ ───────► │ event matched  │ ───────► │ Shelly 1 Mini      │
+│ (ESPHome)  + 5 V supply   │  (API,   │ → confidence ✓ │          │ dry contact ──► key│
+└──────────────────────────┘ encrypted)│ → pulse relay  │          │ switch input drive │
+                                       └────────────────┘          └────────────────────┘
+```
+
+- The ESP never switches the door itself. It only reports the match to Home Assistant.
+- Home Assistant checks the confidence and briefly closes the relay of a **Shelly 1 Mini**.
+- The Shelly's potential-free contact is wired in parallel to the **key switch input**
+  (Schlüsselkontakt) of the garage door drive and sits directly at the drive – on the
+  protected side. Opening the outside box gives no direct access to the door.
 
 ## Overall setup
 
@@ -70,6 +87,7 @@ from `secrets.yaml`, which is excluded via `.gitignore`.
 | Connectors | e.g. Wago 221 lever connectors for the mains side and the PCB-pin outputs |
 | Electrolytic capacitor (optional) | 100–220 µF / ≥ 10 V across the 5 V input of the S2 Mini |
 | Shelly 1 Mini | WiFi relay in the garage, relay contact wired to the key switch input of the garage door drive |
+| Shelly 1 Mini | at the garage door drive; potential-free relay contact to the drive's key switch input |
 | Flush-mounted box | standard German flush-mounted box (Unterputzdose) |
 | Cover frame | Gira 021167, frame 1-gang, Gira TX_44 |
 | Blank cover | Gira 026867, blank cover TX_44, IP44, anthracite – with a hole drilled to the sensor's diameter |
@@ -176,7 +194,18 @@ enough for a flush-mounted box). With it, detection works reliably for everyone.
 
 The log should show sensor status 4 (ready).
 
-### 2. Home Assistant
+### 2. Shelly 1 Mini at the garage door drive
+
+1. Connect the Shelly's potential-free relay contact (I / O) in parallel to the key
+   switch (Schlüsselkontakt / impulse) input of the drive – see the drive's manual for
+   the terminals. Power the Shelly according to its manual.
+2. In the Shelly settings set **Auto off** to about 0.5–1 s, so that each switch-on
+   produces a short pulse like a key switch.
+3. Add the Shelly to Home Assistant. Expose it as `cover.garage_door` (e.g. via a
+   template cover whose `open_cover` action switches the Shelly relay on), or change the
+   action in `fp_open_garage` to `switch.turn_on` of the Shelly relay.
+
+### 3. Home Assistant
 
 1. Add the device to Home Assistant (ESPHome integration) and allow it to perform
    Home Assistant actions (device options → *Allow the device to perform Home Assistant
@@ -188,7 +217,7 @@ The log should show sensor status 4 (ready).
      packages:
        fingerprint: !include integrations/fingerprint.yaml
    ```
-3. Replace `cover.garage_door` with the entity of your garage door.
+3. Replace `cover.garage_door` with the entity of your garage door (see step 2).
 4. Restart Home Assistant.
 5. Add the dashboard card from `homeassistant/dashboard/fingerprint_card.yaml`
    (requires `vertical-stack-in-card` and `card-mod` from HACS).
@@ -209,6 +238,8 @@ If you rename the device, adapt the package and the card.
 
 ## Security notes
 
+- The door drive is only triggered by the Shelly at the drive, controlled by Home
+  Assistant – there is no wire from the outside box to the drive.
 - The R503 reports "match" unencrypted over UART, but the door is only opened by Home
   Assistant (via the Shelly inside the garage) after an authenticated (encrypted API)
   event from the ESP. Nothing in the outside box can trigger the drive directly. Keep the box
